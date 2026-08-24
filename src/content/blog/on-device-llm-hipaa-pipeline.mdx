@@ -1,0 +1,50 @@
+---
+title: "Running an LLM Entirely On-Device: Lessons from a HIPAA-Constrained AI Pipeline"
+description: "What changes when 'don't send this data to a cloud API' isn't a nice-to-have but a hard compliance requirement — and how a 7B local model can still deliver production accuracy."
+date: "2025-11-02"
+topics: ["AI", "LLM", "Privacy", "HIPAA"]
+---
+
+The brief was simple to state and hard to satisfy: extract structured fields — patient details, insurance data, identifiers — from scanned healthcare documents, without any of that content ever reaching a third-party API. HIPAA and internal privacy policy made cloud LLM extraction a non-starter, no matter how good GPT-4-class accuracy might have been. So the real engineering problem wasn't "how do we extract fields with an LLM" — it was "how do we get production-usable accuracy out of a model small enough to run entirely inside our own network."
+
+## Mistral 7B Instruct, and why "smaller but local" beat "bigger but remote"
+
+Mistral 7B Instruct runs comfortably on modest on-premises hardware. It is not going to out-reason a frontier hosted model on open-ended tasks. But structured extraction isn't an open-ended task — it's closer to a constrained parsing problem with natural-language robustness, which is exactly where a smaller instruction-tuned model, given a tight schema and good examples, performs well.
+
+```text
+SYSTEM: Extract the following fields as JSON. If a field is not present, use null.
+Fields: patient_name, date_of_birth, insurance_id, provider_npi, visit_date
+
+DOCUMENT:
+{ocr_text}
+
+OUTPUT (JSON only):
+```
+
+The prompt does less work than you'd expect — the schema and validation layer around it do more.
+
+## The pipeline: OCR → LLM → validation, never OCR → LLM → downstream
+
+The instinct is to wire OCR straight into the LLM and the LLM straight into the output file. Don't. LLMs are non-deterministic; OCR is noisy. Chaining them directly means noise compounds into confidently-wrong structured output with no safety net. We inserted a validation and normalization layer between extraction and output: format checks, plausibility checks (a visit date shouldn't be in the future), and cross-field consistency checks. That layer — not the prompt — is where most of the production reliability actually comes from.
+
+```swift
+struct ExtractionValidator {
+    func validate(_ candidate: ExtractedFields) -> ValidationResult {
+        guard let dob = candidate.dateOfBirth, dob.isPlausibleBirthDate else {
+            return .flagged(.implausibleDate)
+        }
+        guard candidate.insuranceID?.matches(insuranceIDPattern) ?? false else {
+            return .flagged(.malformedIdentifier)
+        }
+        return .accepted
+    }
+}
+```
+
+## The compliance win is architectural, not procedural
+
+The privacy guarantee here isn't a policy document that says "we don't send data externally" — it's a system where the model has no network path to send it on. That's a meaningfully stronger claim during a compliance review, and it's the reason the architecture was built as a linear, self-contained pipeline with no external calls for document content at any stage.
+
+## What this generalizes to
+
+Any regulated-data extraction problem — legal documents, financial statements, HR records — follows the same shape: pick the smallest model that clears your accuracy bar for the *specific, narrow task*, not the biggest model available; put real engineering effort into validation, not prompt tweaking; and make the privacy guarantee structural, so it survives an audit and not just a policy review.

@@ -1,0 +1,45 @@
+---
+title: "Why We Chose VIPER (and When We Didn't)"
+description: "VIPER isn't a default. It's a tool for a specific problem shape — large teams, long-lived modules, and a testability bar that MVVM alone won't hit."
+date: "2025-01-22"
+topics: ["Architecture", "VIPER", "MVVM", "Testing"]
+---
+
+VIPER has a reputation for boilerplate, and it earns it. Five protocols and five files for a screen that shows a list and a detail view is, most of the time, overkill. So the honest answer to "VIPER or MVVM?" is: it depends on what's actually hard about your product, and for most teams it isn't the presentation layer.
+
+## The problem VIPER actually solves
+
+VIPER earns its cost when a module has to survive **team turnover** and **long life**, not when it needs to look clever. On a product with 6–10 engineers rotating through the same modules over multiple years, the thing that breaks first isn't the UI — it's business logic quietly absorbed into view controllers because "it was faster that day." VIPER's Interactor forces business rules into a place that has no UIKit or SwiftUI import at all. That constraint is annoying on day one and saves you on month eighteen, when someone new needs to change a business rule without understanding the presentation layer at all.
+
+```swift
+protocol OnboardingInteractorProtocol {
+    func validateAndSubmit(_ profile: DraftProfile) async -> Result<Profile, ValidationError>
+}
+
+final class OnboardingInteractor: OnboardingInteractorProtocol {
+    private let repository: ProfileRepository
+    private let validator: ProfileValidator
+
+    func validateAndSubmit(_ profile: DraftProfile) async -> Result<Profile, ValidationError> {
+        guard let validated = validator.validate(profile) else {
+            return .failure(.incomplete)
+        }
+        do {
+            let saved = try await repository.save(validated)
+            return .success(saved)
+        } catch {
+            return .failure(.persistenceFailed)
+        }
+    }
+}
+```
+
+Notice: no `UIViewController`, no `@Published`, nothing SwiftUI-shaped. This class is testable with plain XCTest and zero UI dependencies, and it stays that way even if the presentation layer gets rewritten from UIKit to SwiftUI underneath it — which, over a long enough timeline, it will.
+
+## Where MVVM wins outright
+
+For screens that are genuinely simple — a settings toggle, a static info screen — VIPER's five-file ceremony buys you nothing. MVVM with a thin, protocol-backed view model gets the same testability with a fraction of the boilerplate, and junior engineers ramp on it faster. We use POP (protocol-oriented programming) heavily here too: view models depend on protocols for their services, so they stay unit-testable without VIPER's full module scaffolding.
+
+## The actual rule we use
+
+Reach for VIPER when a module has real business logic, will be touched by multiple engineers over years, and needs strict separation for testing. Default to MVVM everywhere else. The mistake isn't picking either architecture — it's picking one and applying it uniformly regardless of what the screen actually needs.

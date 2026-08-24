@@ -1,0 +1,49 @@
+---
+title: "Offline-First iOS: Designing CoreData Sync That Doesn't Bite You Later"
+description: "A practical pattern for building a CoreData-backed repository layer that stays consistent across offline edits, background sync, and conflicting writes."
+date: "2025-03-18"
+topics: ["CoreData", "Architecture", "Offline-first"]
+---
+
+Most "offline-first" iOS apps aren't actually offline-first — they're online-first apps with a cache bolted on. The difference shows up the moment two devices edit the same record while disconnected, or a sync job dies halfway through a batch write. If you haven't designed for that moment, you'll meet it in production, at the worst possible time.
+
+## Start from the repository boundary, not the network client
+
+The single decision that matters most: **nothing above the repository layer should know whether data came from CoreData or the network.** View models call a repository; the repository decides whether to serve from the local store, kick off a background refresh, or reconcile a conflict. This is the same repository pattern from Clean Architecture, but the reason it matters here is specific to offline-first: it's the only place you can put sync logic without leaking it into every feature module that touches the entity.
+
+```swift
+protocol VisitRepository {
+    func visits(for providerID: String) -> AnyPublisher<[Visit], Never>
+    func save(_ visit: Visit) async throws
+}
+
+final class CoreDataVisitRepository: VisitRepository {
+    private let context: NSManagedObjectContext
+    private let syncQueue: SyncQueue
+
+    func save(_ visit: Visit) async throws {
+        try await context.perform {
+            // Write locally first — this is the offline-first guarantee.
+            let entity = VisitEntity(context: self.context)
+            entity.update(from: visit)
+            entity.syncState = .pendingUpload
+            try self.context.save()
+        }
+        syncQueue.enqueue(.upload(visit.id))
+    }
+}
+```
+
+Every write lands in CoreData first, tagged with a `syncState`. The network is an optimization that happens *after* the write succeeds locally, never a precondition for the write to succeed at all.
+
+## Conflict resolution is a product decision, not a technical one
+
+The hardest part isn't the sync queue — it's deciding what happens when a record was edited on two devices before either saw the other's change. Last-write-wins is easy to implement and almost always wrong for anything with business meaning (a visit note, a billing code). We settled on field-level merge for structured data and a manual review queue for free-text fields, because silently overwriting a biller's notes was worse than asking a human to resolve a handful of conflicts a day.
+
+## Make the sync queue idempotent, always
+
+Background sync will retry. Cellular will drop mid-upload. The app will get backgrounded and killed by the OS during a batch job. If your upload endpoint isn't idempotent (a client-generated UUID per operation, checked server-side), you will eventually double-bill a visit or duplicate a record, and you won't have a stack trace to explain why — just a support ticket three weeks later.
+
+## The payoff
+
+Get this right once, and it stops being a special case. Every new feature that touches persisted data reuses the same repository contract, the same sync queue, the same conflict rules. That consistency — not any individual clever trick — is what actually reduces long-term maintenance effort on a multi-year healthcare or field-ops product.
